@@ -47,7 +47,6 @@ pub use host::{Host, NullHost, Perms, Win, may_open, may_open_for, perms_of};
 pub use syntax::pre;
 use engine::engine;
 use host::{need, url_host};
-use store::{kv_read, kv_write, text_of, value_of};
 
 // ---------------------------------------------------------------- the registry a script fills when it loads
 
@@ -157,13 +156,14 @@ pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx) -> Result<Script, String> 
     let src = src.trim_start_matches('\u{FEFF}'); // Notepad and PowerShell may save UTF-8 with a BOM
     let perms = perms_of(src);
     let reg = Arc::new(Mutex::new(Reg::default()));
-    let loader = engine(host.clone(), ctx.clone(), perms.clone(), Some(reg.clone()));
+    let mem: store::Mem = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let loader = engine(host.clone(), ctx.clone(), perms.clone(), mem.clone(), Some(reg.clone()));
     let ast = loader.compile(pre(src)?).map_err(|e| friendly(&EvalAltResult::ErrorParsing(*e.0, e.1)))?;
     loader.run_ast(&ast).map_err(|e| friendly(&e))?;
     drop(loader);
     let r = std::mem::take(&mut *reg.lock().unwrap());
     Ok(Script {
-        engine: engine(host, ctx.clone(), perms.clone(), None),
+        engine: engine(host, ctx.clone(), perms.clone(), mem, None),
         ast,
         name: ctx.name.clone(),
         ctx,

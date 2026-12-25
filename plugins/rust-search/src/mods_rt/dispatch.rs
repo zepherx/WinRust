@@ -21,13 +21,14 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
 }
 
 /// WM_CLIPBOARDUPDATE: the `on clipboard(text)` blocks, at most twice a second.
+/// Skips entries marked private by password managers.
 pub unsafe fn clipboard_changed() {
     let now = Instant::now();
     if rt(|r| r.clip_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))) {
         return;
     }
     rt(|r| r.clip_at = Some(now));
-    let text = get_clip();
+    let Some(text) = get_clip_public() else { return };
     event("clipboard", |sc, f| fire(sc, f, (text.clone(),)));
 }
 

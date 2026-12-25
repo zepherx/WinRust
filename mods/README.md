@@ -90,8 +90,9 @@ At most 8 parts; an unknown part is left out. The colours come from the theme, s
 | `now()`, `today()`, `time()` | `"2026-11-29 12:34:56"`, `"2026-11-29"`, `"12:34"` | |
 | `setting(key, default)` | a value the user can change: the store's settings button opens the mod's settings file. It comes back as the kind of value `default` is: a number, `true` / `false`, an array or a map, else text. So compare it with `5` or `true`, not with `"5"` or `"true"`. Where a number or `true` / `false` is expected and the user wrote something else, it stays text | |
 | `save(key, value)`, `load(key, default)` | the mod's own memory, kept between restarts; `load` goes by the kind of `default` too | |
+| `save_mem(key, value)`, `load_mem(key, default)` | in-memory storage only (never written to disk, cleared when the launcher exits or the mod reloads); same typing rules as `save` / `load` | |
 | `print(x)` | a line in the mod's log | |
-| `copy(text)`, `paste()` | the clipboard | `clipboard` |
+| `copy(text)`, `paste()` | the clipboard (`paste()` and `on clipboard` skip entries marked private by password managers) | `clipboard` |
 | `windows()`, `active()` | the open windows / the one in front: `w.title`, `w.app` (`"chrome"`), `w.pid` | `windows` |
 | `w.focus()`, `w.close()`, `w.minimize()`, `w.maximize()`, `w.restore()` | | `windows` |
 | `w.snap("left")` | `left`, `right`, `top`, `bottom`, `full` of its screen | `windows` |

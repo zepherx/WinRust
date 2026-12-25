@@ -8,7 +8,7 @@ fn secs(x: &Dynamic) -> Option<f64> {
     x.as_int().map(|i| i as f64).or_else(|_| x.as_float()).ok()
 }
 
-pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg>>>) -> Engine {
+pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, mem: store::Mem, reg: Option<Arc<Mutex<Reg>>>) -> Engine {
     let mut e = Engine::new();
     e.set_max_operations(2_000_000);
     e.set_max_call_levels(48);
@@ -55,44 +55,8 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
     e.register_fn("time", move || h.now().get(11..16).unwrap_or("").to_string());
     let h = host.clone();
     e.register_fn("today", move || h.now().get(..10).unwrap_or("").to_string());
-    // settings the user edits (the store's gear opens the file) and the mod's own memory
-    {
-        let c = ctx.clone();
-        e.register_fn("setting", move |key: &str, default: Dynamic| -> Res<Dynamic> {
-            let f = c.settings_file();
-            let mut kv = kv_read(&f);
-            match kv.iter().find(|(k, _)| k == key) {
-                Some((_, v)) => Ok(value_of(v.clone(), default)),
-                None => {
-                    let d = text_of(&default).ok_or("setting: value is nested too deep")?;
-                    kv.push((key.to_string(), d.clone()));
-                    kv_write(&f, &kv, &format!("# {}: change the values, the mod reads them the next time it uses them\n", c.name));
-                    Ok(value_of(d, default))
-                }
-            }
-        });
-        // setting("n", 5) was text once: a mod may still convert it
-        e.register_fn("parse_int", |n: i64| n);
-        e.register_fn("parse_float", |n: f64| n);
-        e.register_fn("parse_float", |n: i64| n as f64);
-        let c = ctx.clone();
-        e.register_fn("save", move |key: &str, value: Dynamic| -> Res<()> {
-            let text = text_of(&value).ok_or("save: value is nested too deep")?;
-            let f = c.file("data", "txt");
-            let mut kv = kv_read(&f);
-            kv.retain(|(k, _)| k != key);
-            kv.push((key.to_string(), escape(&text)));
-            kv_write(&f, &kv, "");
-            Ok(())
-        });
-        let c = ctx.clone();
-        e.register_fn("load", move |key: &str, default: Dynamic| -> Dynamic {
-            match kv_read(&c.file("data", "txt")).into_iter().find(|(k, _)| k == key) {
-                Some((_, v)) => value_of(unescape(&v), default),
-                None => default,
-            }
-        });
-    }
+    // settings the user edits (the store's gear opens the file) and the mod's own memory (disk and RAM-only)
+    store::register(&mut e, &ctx, &mem);
 
     // clipboard
     let (h, pp) = (host.clone(), p.clone());
@@ -253,7 +217,7 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
 
 /// Every name a script can call: for "did you mean" in errors.
 const API: &[&str] = &[
-    "open", "say", "now", "time", "today", "setting", "save", "load", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "print", "parse_json", "to_json",
+    "open", "say", "now", "time", "today", "setting", "save", "load", "save_mem", "load_mem", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "print", "parse_json", "to_json",
 ];
 
 fn distance(a: &str, b: &str) -> usize {

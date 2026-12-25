@@ -188,23 +188,74 @@ pub(crate) unsafe fn quick_act(h: HWND, act: &str) {
     }
 }
 
-pub(crate) unsafe fn get_clip() -> String {
-    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
-    if OpenClipboard(null_mut()) == 0 {
-        return String::new();
+/// Microsoft's `CanIncludeInClipboardHistory` format carries a DWORD: 0 forbids saving, non-zero allows it.
+fn allows_clip_history(dword_bytes: Option<&[u8]>) -> bool {
+    match dword_bytes {
+        Some(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0,
+        _ => true,
     }
+}
+
+unsafe fn clip_format(name: &str) -> u32 {
+    windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(wide(name).as_ptr())
+}
+
+/// Reads CF_UNICODETEXT from an already-opened clipboard, bounded by the global allocation size.
+unsafe fn read_clip_unicode() -> String {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     let g = GetClipboardData(13); // CF_UNICODETEXT
     let mut s = String::new();
     if !g.is_null() {
         let p = GlobalLock(g as _) as *const u16;
         if !p.is_null() {
-            let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+            let cap = GlobalSize(g as _) / 2;
+            let n = (0..cap).take_while(|&i| *p.add(i) != 0).count();
             s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
             GlobalUnlock(g as _);
         }
     }
+    s
+}
+
+pub(crate) unsafe fn get_clip() -> String {
+    use windows_sys::Win32::System::DataExchange::*;
+    if OpenClipboard(null_mut()) == 0 {
+        return String::new();
+    }
+    let s = read_clip_unicode();
     CloseClipboard();
     s
+}
+
+/// Clipboard text for mods (`on clipboard` / `paste()`): returns `None` when the copying app (such as a password
+/// manager) marked the entry private or excluded from clipboard history/monitoring.
+pub(crate) unsafe fn get_clip_public() -> Option<String> {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    let excluded = ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"]
+        .iter()
+        .any(|f| {
+            let fmt = clip_format(f);
+            fmt != 0 && IsClipboardFormatAvailable(fmt) != 0
+        });
+    if excluded || IsClipboardFormatAvailable(13) == 0 || OpenClipboard(null_mut()) == 0 {
+        return None;
+    }
+    let can_include = clip_format("CanIncludeInClipboardHistory");
+    let mut allowed = true;
+    if can_include != 0 && IsClipboardFormatAvailable(can_include) != 0 {
+        let h = GetClipboardData(can_include);
+        if !h.is_null() {
+            let len = GlobalSize(h as _);
+            let p = GlobalLock(h as _) as *const u8;
+            if !p.is_null() {
+                allowed = allows_clip_history(Some(std::slice::from_raw_parts(p, len.min(4))));
+                GlobalUnlock(h as _);
+            }
+        }
+    }
+    let text = if allowed { Some(read_clip_unicode()) } else { None };
+    CloseClipboard();
+    text
 }
 
 pub(crate) unsafe fn set_clip(text: &str) {
@@ -239,6 +290,14 @@ pub(crate) unsafe fn try_copy(h: HWND, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allows_clip_history_respects_dword_flag() {
+        assert!(allows_clip_history(None));
+        assert!(!allows_clip_history(Some(&0u32.to_le_bytes())));
+        assert!(allows_clip_history(Some(&1u32.to_le_bytes())));
+        assert!(allows_clip_history(Some(&[0, 0])));
+    }
 
     #[test]
     fn prepare_mod_verifies_scripts_and_tampering_off_ui_thread() {

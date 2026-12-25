@@ -134,7 +134,7 @@ impl Host for WinHost {
         unsafe { set_clip(t) }
     }
     fn paste(&self) -> String {
-        unsafe { get_clip() }
+        unsafe { get_clip_public().unwrap_or_default() }
     }
     fn now(&self) -> String {
         let mut t: SYSTEMTIME = unsafe { zeroed() };

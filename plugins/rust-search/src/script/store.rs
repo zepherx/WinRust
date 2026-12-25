@@ -8,13 +8,13 @@ fn kv_line(l: &str) -> Option<(&str, &str)> {
     Some((k.trim(), v.trim()))
 }
 
-pub(super) fn kv_read(f: &std::path::Path) -> Vec<(String, String)> {
+fn kv_read(f: &std::path::Path) -> Vec<(String, String)> {
     std::fs::read_to_string(f).unwrap_or_default().lines().filter_map(kv_line).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 /// Puts `kv` into the file and leaves every other line (the user's comments) as it is. A new file starts with `head`; one
 /// that cannot be read (UTF-16, ANSI, locked for a moment) is not touched.
-pub(super) fn kv_write(f: &std::path::Path, kv: &[(String, String)], head: &str) {
+fn kv_write(f: &std::path::Path, kv: &[(String, String)], head: &str) {
     let old = match std::fs::read_to_string(f) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => head.to_string(),
@@ -42,13 +42,13 @@ pub(super) fn kv_write(f: &std::path::Path, kv: &[(String, String)], head: &str)
 const MAX_DEPTH: usize = 64;
 
 /// A list or a map as JSON, the rest as printed; `None` if nested past `MAX_DEPTH`.
-pub(super) fn text_of(v: &Dynamic) -> Option<String> {
+fn text_of(v: &Dynamic) -> Option<String> {
     if v.is_array() || v.is_map() { json(v, 0) } else { Some(v.to_string()) }
 }
 
 /// true / false, numbers, lists and maps are read as such when the default is one. Text that is no such value stays text for
 /// a plain default (a mod may keep a date where the default is 0); in place of a list or a map the mod gets the default.
-pub(super) fn value_of(text: String, default: Dynamic) -> Dynamic {
+fn value_of(text: String, default: Dynamic) -> Dynamic {
     if default.is_array() || default.is_map() {
         return parse(&text).filter(|v| v.is_array() == default.is_array() && v.is_map() == default.is_map()).unwrap_or(default);
     }
@@ -104,6 +104,62 @@ fn quote(s: &str) -> String {
 /// Strict RFC 8259 JSON parser (no Rhai expression evaluation).
 fn parse(text: &str) -> Option<Dynamic> {
     super::json::parse(text).ok()
+}
+
+/// Per-script in-memory key-value store (`save_mem` / `load_mem`): never written to disk and cleared on exit/reload.
+pub(super) type Mem = Arc<Mutex<std::collections::HashMap<String, String>>>;
+
+/// Registers `setting`, `parse_int`, `parse_float`, disk-backed `save`/`load`, and RAM-only `save_mem`/`load_mem`.
+pub(super) fn register(e: &mut Engine, ctx: &Ctx, mem: &Mem) {
+    let c = ctx.clone();
+    e.register_fn("setting", move |key: &str, default: Dynamic| -> Res<Dynamic> {
+        let f = c.settings_file();
+        let mut kv = kv_read(&f);
+        match kv.iter().find(|(k, _)| k == key) {
+            Some((_, v)) => Ok(value_of(v.clone(), default)),
+            None => {
+                let d = text_of(&default).ok_or("setting: value is nested too deep")?;
+                kv.push((key.to_string(), d.clone()));
+                kv_write(&f, &kv, &format!("# {}: change the values, the mod reads them the next time it uses them\n", c.name));
+                Ok(value_of(d, default))
+            }
+        }
+    });
+    // setting("n", 5) was text once: a mod may still convert it
+    e.register_fn("parse_int", |n: i64| n);
+    e.register_fn("parse_float", |n: f64| n);
+    e.register_fn("parse_float", |n: i64| n as f64);
+    let c = ctx.clone();
+    e.register_fn("save", move |key: &str, value: Dynamic| -> Res<()> {
+        let text = text_of(&value).ok_or("save: value is nested too deep")?;
+        let f = c.file("data", "txt");
+        let mut kv = kv_read(&f);
+        kv.retain(|(k, _)| k != key);
+        kv.push((key.to_string(), escape(&text)));
+        kv_write(&f, &kv, "");
+        Ok(())
+    });
+    let c = ctx.clone();
+    e.register_fn("load", move |key: &str, default: Dynamic| -> Dynamic {
+        match kv_read(&c.file("data", "txt")).into_iter().find(|(k, _)| k == key) {
+            Some((_, v)) => value_of(unescape(&v), default),
+            None => default,
+        }
+    });
+    let m = mem.clone();
+    e.register_fn("save_mem", move |key: &str, value: Dynamic| -> Res<()> {
+        let text = text_of(&value).ok_or("save_mem: value is nested too deep")?;
+        m.lock().unwrap().insert(key.to_string(), text);
+        Ok(())
+    });
+    let m = mem.clone();
+    e.register_fn("load_mem", move |key: &str, default: Dynamic| -> Dynamic {
+        let found = m.lock().unwrap().get(key).cloned();
+        match found {
+            Some(v) => value_of(v, default),
+            None => default,
+        }
+    });
 }
 
 #[cfg(test)]
@@ -272,5 +328,49 @@ mod tests {
             }
         }
         assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    #[test]
+    fn mem_storage_stays_in_ram_and_keeps_types() {
+        let s = script("mem_kinds", r##"
+            save_mem("init", "ready");
+            command "save" { save_mem("b", true); save_mem("n", 41); save_mem("f", 2.0); save_mem("a", ["x", 2, [true]]); save_mem("m", #{k: "v"}); save_mem("t", "7") }
+            command "init" { load_mem("init", "") }
+            command "bool" { if load_mem("b", false) { "yes" } else { "no" } }
+            command "int" { load_mem("n", 0) + 1 }
+            command "float" { load_mem("f", 0.5) / 4 }
+            command "list" { let a = load_mem("a", []); `${a.len()} ${a[0]} ${a[1] + 1} ${a[2][0]}` }
+            command "map" { load_mem("m", #{}).k }
+            command "text" { load_mem("t", "") + load_mem("n", "") }
+            command "missing" { load_mem("none", 5) + 1 }
+            command "deep" { let a = []; for i in 0..100 { a = [a]; } save_mem("bad", a); }
+        "##);
+        let mut out = String::new();
+        for (n, f) in &s.commands {
+            let r = s.call(f, ());
+            if n == "deep" {
+                assert!(r.unwrap_err().contains("nested too deep"));
+            } else {
+                out += &format!("{n}: {}\n", r.unwrap());
+            }
+        }
+        assert_eq!(out, "save: \ninit: ready\nbool: yes\nint: 42\nfloat: 0.5\nlist: 3 x 3 true\nmap: v\ntext: 741\nmissing: 6\n");
+        assert!(!s.ctx.file("data", "txt").exists(), "save_mem must never create a data file on disk");
+        let other = script("mem_other", r#"command "check" { load_mem("init", "empty") }"#);
+        assert_eq!(results(&other), "check: empty\n", "RAM storage is isolated per script instance");
+    }
+
+    #[test]
+    fn clipboard_history_mod_stays_in_ram() {
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+        let src = std::fs::read_to_string(d.join("clipboard-history.rhai")).unwrap();
+        let s = script("clipboard_history_ram", &src);
+        let on_clip = &s.on.iter().find(|x| x.0 == "clipboard").unwrap().1;
+        s.call(on_clip, ("first secret".to_string(),)).unwrap();
+        s.call(on_clip, ("second item".to_string(),)).unwrap();
+        let rows = Script::rows(s.call(&s.search[0], ("secret".to_string(),)).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "first secret");
+        assert!(!s.ctx.file("data", "txt").exists(), "clipboard-history.rhai must never write copied items to disk");
     }
 }
