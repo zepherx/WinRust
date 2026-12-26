@@ -366,8 +366,8 @@ mod tests {
         let src = std::fs::read_to_string(d.join("clipboard-history.rhai")).unwrap();
         let s = script("clipboard_history_ram", &src);
         let on_clip = &s.on.iter().find(|x| x.0 == "clipboard").unwrap().1;
-        s.call(on_clip, ("first secret".to_string(),)).unwrap();
-        s.call(on_clip, ("second item".to_string(),)).unwrap();
+        let _ = s.call(on_clip, ("first secret".to_string(),)).unwrap();
+        let _ = s.call(on_clip, ("second item".to_string(),)).unwrap();
         let rows = Script::rows(s.call(&s.search[0], ("secret".to_string(),)).unwrap());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "first secret");
