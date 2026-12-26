@@ -9,7 +9,10 @@ if ($env:CARGO_TARGET_DIR -or $env:CARGO_BUILD_TARGET_DIR -or $env:CARGO_BUILD_T
 }
 function Build([string]$dir, [string[]]$a) {
     Push-Location $dir
+    $prevEncoding = [Console]::OutputEncoding
     try {
+        # Cargo emits JSON paths as UTF-8; Windows PowerShell 5.1 defaults to the OEM code page and corrupts accented paths.
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
         cargo build --release --locked --message-format=json-render-diagnostics @a | ForEach-Object {
             $message = $_ | ConvertFrom-Json
             if ($message.reason -eq 'compiler-artifact' -and $message.executable) {
@@ -17,7 +20,10 @@ function Build([string]$dir, [string[]]$a) {
             }
         }
         if ($LASTEXITCODE) { throw "cargo build failed in $dir" }
-    } finally { Pop-Location }
+    } finally {
+        [Console]::OutputEncoding = $prevEncoding
+        Pop-Location
+    }
 }
 $built = @(Build $root '--workspace', '--exclude', 'plugin-launcher' # plugins before the launcher
     Build "$root\plugins\rust-search" @()) # separate workspace (panic = unwind)
