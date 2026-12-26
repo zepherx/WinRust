@@ -50,8 +50,44 @@ pub(crate) fn start_lnk(name: &str) -> PathBuf {
     program_data().join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk"))
 }
 
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Runs a helper command with a hard timeout (no stdio pipes, so it cannot block on full buffers).
+fn run_timeout(prog: &str, args: &[&str], limit: std::time::Duration) -> Result<(), String> {
+    let mut child = Command::new(winrust_common::launch::system_program(prog))
+        .args(args)
+        .creation_flags(0x0800_0000)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{prog}: {e}"))?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait().map_err(|e| format!("{prog}: {e}"))? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("{prog}: exit {status}")),
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{prog}: timed out after {} s", limit.as_secs()));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
 pub(crate) fn shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> {
-    run("powershell", &["-NoProfile", "-Command", &format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{args}'; $s.Save()", lnk.display(), target.display())])
+    let cmd = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath={}; $s.Arguments={}; $s.Save()",
+        ps_quote(&lnk.to_string_lossy()),
+        ps_quote(&target.to_string_lossy()),
+        ps_quote(args),
+    );
+    // Avoid blocking the whole installer if PowerShell/AMSI/WScript.Shell hangs while writing a shortcut.
+    run_timeout("powershell", &["-NoProfile", "-NonInteractive", "-Command", &cmd], std::time::Duration::from_secs(30))
 }
 
 pub(crate) fn log(s: &str) {
